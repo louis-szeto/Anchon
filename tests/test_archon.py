@@ -61,7 +61,7 @@ class TestRepoIntegrity(unittest.TestCase):
 
         plugin = json.loads((REPO_ROOT / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
         self.assertEqual(plugin["name"], "archon")
-        self.assertEqual(plugin["version"], "1.4.0")
+        self.assertEqual(plugin["version"], "1.5.0")
 
     def test_all_shell_scripts_syntax_and_executable(self):
         scripts = list((REPO_ROOT / "hooks/scripts").glob("*.sh")) + [
@@ -660,6 +660,67 @@ class TestReadOnlyMcpServer(unittest.TestCase):
         status_payload = json.loads(lines[2]["result"]["content"][0]["text"])
         self.assertTrue(status_payload["configured"])
         self.assertTrue(status_payload["config"]["enabled"])
+
+
+
+class TestTodoBoardAndManualTrigger(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory(dir=REPO_ROOT.parent)
+        self.proj = pathlib.Path(self.td.name)
+        init_git_repo(self.proj)
+
+    def tearDown(self):
+        self.td.cleanup()
+
+    def test_unconfigured_project_is_default_off(self):
+        st = run_cmd([ARCHON_BIN, "status"], cwd=self.proj)
+        self.assertEqual(st.returncode, 0)
+        self.assertIn("OFF", st.stdout)
+        ss = run_cmd([str(HOOKS_DIR / "session-start.sh")], cwd=self.proj)
+        self.assertEqual(ss.returncode, 0)
+        self.assertEqual(ss.stdout.strip(), "")
+
+    def test_import_todo_board_and_manual_single_task_trigger(self):
+        run_cmd([ARCHON_BIN, "on", "--task-trigger", "manual"], cwd=self.proj)
+
+        md_board = self.proj / "backlog.md"
+        md_board.write_text(
+            "# Backlog\n- [ ] Add Stripe webhook idempotency\n- [x] Legacy done item\n- [ ] Add tenant RLS tests\n",
+            encoding="utf-8",
+        )
+        imp = run_cmd([ARCHON_BIN, "todo", "import", str(md_board)], cwd=self.proj)
+        self.assertEqual(imp.returncode, 0, imp.stderr)
+        idata = json.loads(imp.stdout)
+        self.assertEqual(idata["imported_count"], 3)
+        self.assertTrue((self.proj / "TODO_BOARD.md").exists())
+
+        # Re-importing same board deduplicates
+        imp2 = run_cmd([ARCHON_BIN, "todo", "import", str(md_board)], cwd=self.proj)
+        self.assertEqual(json.loads(imp2.stdout)["imported_count"], 0)
+
+        # Before triggering any task, session-start tells agent to wait
+        ss0 = run_cmd([str(HOOKS_DIR / "session-start.sh")], cwd=self.proj)
+        self.assertIn("NO ACTIVE TASK TRIGGERED", ss0.stdout)
+
+        # Manually trigger T-001
+        r1 = run_cmd([ARCHON_BIN, "todo", "run", "T-001"], cwd=self.proj)
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        self.assertEqual(json.loads(r1.stdout)["triggered"], "T-001")
+
+        # Trying to trigger T-003 while T-001 is active is refused without --force
+        r_conflict = run_cmd([ARCHON_BIN, "todo", "run", "T-003"], cwd=self.proj)
+        self.assertNotEqual(r_conflict.returncode, 0)
+
+        # SessionStart now locks agent onto ONLY T-001
+        ss1 = run_cmd([str(HOOKS_DIR / "session-start.sh")], cwd=self.proj)
+        self.assertIn("ACTIVE TASK: T-001", ss1.stdout)
+        self.assertIn("STOP", ss1.stdout)
+
+        # Completing T-001 clears active_task so agent does NOT auto-start T-003
+        dn = run_cmd([ARCHON_BIN, "todo", "done", "T-001"], cwd=self.proj)
+        self.assertEqual(dn.returncode, 0, dn.stderr)
+        ss2 = run_cmd([str(HOOKS_DIR / "session-start.sh")], cwd=self.proj)
+        self.assertIn("NO ACTIVE TASK TRIGGERED", ss2.stdout)
 
 
 if __name__ == "__main__":

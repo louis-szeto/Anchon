@@ -21,10 +21,12 @@ case "$CMD" in
     MODE="brownfield"
     HOSTS="claude,codex,antigravity"
     DRY_RUN=0
+    TASK_TRIGGER="manual"
     while [ $# -gt 0 ]; do
       case "$1" in
         --mode) MODE="${2:-brownfield}"; shift 2 ;;
         --hosts) HOSTS="${2:-claude,codex,antigravity}"; shift 2 ;;
+        --task-trigger) TASK_TRIGGER="${2:-manual}"; shift 2 ;;
         --dry-run) DRY_RUN=1; shift ;;
         *) shift ;;
       esac
@@ -45,6 +47,7 @@ case "$CMD" in
   "enabled": true,
   "mode": "${MODE}",
   "hosts": "${HOSTS}",
+  "task_trigger": "${TASK_TRIGGER}",
   "autocompact_pct": 40,
   "verification_token_target_pct": 70,
   "no_comments": true,
@@ -187,6 +190,10 @@ PY
     python3 "${PLUGIN_DIR}/scripts/score_repo.py"
     ;;
 
+  todo)
+    python3 "${PLUGIN_DIR}/scripts/todo_board.py" "$@"
+    ;;
+
   enroll-key)
     python3 "${PLUGIN_DIR}/scripts/boss_auth.py" enroll-key "$@"
     ;;
@@ -226,12 +233,13 @@ Archon v1.4.0 — Per-Project Autonomous SaaS Harness (Claude Code · Codex · A
 Usage: archon <command>
 
 Commands:
-  on [--mode brownfield|greenfield] [--hosts claude,codex,antigravity] [--dry-run]
+  on [--mode brownfield|greenfield] [--hosts claude,codex,antigravity] [--task-trigger manual|auto] [--dry-run]
   off                                 Disable Archon for this project (hooks become no-ops)
   status                              Show toggle state & config
   doctor                              Inspect environment, hooks, compaction & enrolled keys
   map [--detect-only]                 Detect memory systems & map non-test code (with .archonignore + trace invalidation)
   score                               Run deterministic 0-100 readiness scorecard
+  todo <import|add|list|run|done|block> Manage project TODO board & manual per-task triggers
   enroll-key <pubkey>                 Enroll Boss OpenSSH Ed25519 public key for signed approvals
   approve <scope> <digest> [opts]     Issue expiring single-use Boss approval receipt
   lease <claim|release|status> ...    Manage disjoint-path swarm worker leases
