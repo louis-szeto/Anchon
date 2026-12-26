@@ -1,0 +1,246 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Resolve real plugin directory even when invoked via symlink in ~/.local/bin/archon
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+  DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  SOURCE="$(readlink "$SOURCE")"
+  [[ "$SOURCE" != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+PLUGIN_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+
+CMD="${1:-help}"
+shift || true
+
+CFG_DIR=".archon"
+CFG_FILE="${CFG_DIR}/config.json"
+
+case "$CMD" in
+  on|enable)
+    MODE="brownfield"
+    HOSTS="claude,codex,antigravity"
+    DRY_RUN=0
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --mode) MODE="${2:-brownfield}"; shift 2 ;;
+        --hosts) HOSTS="${2:-claude,codex,antigravity}"; shift 2 ;;
+        --dry-run) DRY_RUN=1; shift ;;
+        *) shift ;;
+      esac
+    done
+
+    if [ "$DRY_RUN" -eq 1 ]; then
+      echo "[archon dry-run] Would enable Archon in $(pwd) (mode=${MODE}, hosts=${HOSTS}, autocompact=40%)."
+      echo "[archon dry-run] Would seed: AGENTS.md, CLAUDE.md, GLOSSARY.md, DONE.md, REVIEW.md, VERIFY.md, docs/{PRODUCT,DESIGN,SECURITY}.md, docs/memory/MEMORY.md, .archon/{config.json,SCORE_RUBRIC.json,tools/REGISTRY.md,verifiers/README.md}, .github/workflows/cyber-first-ci.yml"
+      echo "[archon dry-run] No files were modified."
+      exit 0
+    fi
+
+    mkdir -p "$CFG_DIR" "${CFG_DIR}/tools/quarantine" "${CFG_DIR}/verifiers" "${CFG_DIR}/checkpoints" \
+      docs/standards/services docs/adrs docs/audits docs/memory .github/workflows
+
+    cat > "$CFG_FILE" <<EOF
+{
+  "enabled": true,
+  "mode": "${MODE}",
+  "hosts": "${HOSTS}",
+  "autocompact_pct": 40,
+  "verification_token_target_pct": 70,
+  "no_comments": true,
+  "always_ask_boss_on_decisions": true,
+  "prod_devops_swarm_enabled": false,
+  "prod_swarm_min_score": 90,
+  "plugin_root": "${PLUGIN_DIR}"
+}
+EOF
+
+    [ -f "AGENTS.md" ] || cp "${PLUGIN_DIR}/templates/AGENTS.md" "AGENTS.md"
+    [ -f "CLAUDE.md" ] || ln -sfn "AGENTS.md" "CLAUDE.md"
+    [ -f "GLOSSARY.md" ] || cp "${PLUGIN_DIR}/templates/GLOSSARY.md" "GLOSSARY.md"
+    [ -f "DONE.md" ] || cp "${PLUGIN_DIR}/templates/DONE.md" "DONE.md"
+    [ -f "REVIEW.md" ] || cp "${PLUGIN_DIR}/templates/REVIEW.md" "REVIEW.md"
+    [ -f "VERIFY.md" ] || cp "${PLUGIN_DIR}/templates/VERIFY.md" "VERIFY.md"
+    [ -f "docs/PRODUCT.md" ] || cp "${PLUGIN_DIR}/templates/docs/PRODUCT.md" "docs/PRODUCT.md"
+    [ -f "docs/DESIGN.md" ] || cp "${PLUGIN_DIR}/templates/docs/DESIGN.md" "docs/DESIGN.md"
+    [ -f "docs/SECURITY.md" ] || cp "${PLUGIN_DIR}/templates/docs/SECURITY.md" "docs/SECURITY.md"
+    [ -f "docs/memory/MEMORY.md" ] || cp "${PLUGIN_DIR}/templates/docs/memory/MEMORY.md" "docs/memory/MEMORY.md"
+    [ -f "${CFG_DIR}/tools/REGISTRY.md" ] || cp "${PLUGIN_DIR}/templates/tools/REGISTRY.md" "${CFG_DIR}/tools/REGISTRY.md"
+    [ -f "${CFG_DIR}/verifiers/README.md" ] || cp "${PLUGIN_DIR}/templates/verifiers/README.md" "${CFG_DIR}/verifiers/README.md"
+    [ -f "${CFG_DIR}/SCORE_RUBRIC.json" ] || cp "${PLUGIN_DIR}/templates/SCORE_RUBRIC.json" "${CFG_DIR}/SCORE_RUBRIC.json"
+    [ -f ".github/workflows/cyber-first-ci.yml" ] || cp "${PLUGIN_DIR}/templates/cyber-first-ci.yml" ".github/workflows/cyber-first-ci.yml"
+    touch "${CFG_DIR}/dead-ends.md"
+
+    IFS=',' read -ra HOST_ARR <<< "$HOSTS"
+    for h in "${HOST_ARR[@]}"; do
+      case "$h" in
+        claude)
+          mkdir -p .claude/skills .claude/commands
+          for s in "${PLUGIN_DIR}"/skills/*; do ln -sfn "$s" ".claude/skills/$(basename "$s")"; done
+          for c in "${PLUGIN_DIR}"/commands/*.md; do ln -sfn "$c" ".claude/commands/$(basename "$c")"; done
+          python3 - "${PLUGIN_DIR}" << 'PY'
+import json, sys
+from pathlib import Path
+plugin_dir = sys.argv[1]
+settings_path = Path(".claude/settings.local.json")
+data = {}
+if settings_path.exists():
+    try:
+        data = json.loads(settings_path.read_text(encoding="utf-8"))
+    except Exception:
+        data = {}
+data.setdefault("env", {})["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = "40"
+data["hooks"] = {
+    "SessionStart": [{"hooks": [{"type": "command", "command": f"{plugin_dir}/hooks/scripts/session-start.sh"}]}],
+    "PreToolUse": [{"matcher": "Bash|Edit|Write|MultiEdit", "hooks": [{"type": "command", "command": f"{plugin_dir}/hooks/scripts/pre-tool-use.sh"}]}],
+    "PostToolUse": [{"matcher": "Edit|Write|MultiEdit", "hooks": [{"type": "command", "command": f"{plugin_dir}/hooks/scripts/post-tool-use-no-comments.sh"}]}],
+    "PreCompact": [{"hooks": [{"type": "command", "command": f"{plugin_dir}/hooks/scripts/pre-compact-handoff.sh"}]}],
+}
+settings_path.write_text(json.dumps(data, indent=2) + chr(10), encoding="utf-8")
+PY
+          ;;
+        codex)
+          mkdir -p .codex/skills
+          for s in "${PLUGIN_DIR}"/skills/*; do ln -sfn "$s" ".codex/skills/$(basename "$s")"; done
+          ;;
+        antigravity)
+          mkdir -p .agents/skills
+          for s in "${PLUGIN_DIR}"/skills/*; do ln -sfn "$s" ".agents/skills/$(basename "$s")"; done
+          ;;
+      esac
+    done
+
+    echo "[archon] ENABLED for $(pwd) (mode=${MODE}, hosts=${HOSTS}, autocompact=40%)."
+    ;;
+
+  off|disable)
+    if [ -f "$CFG_FILE" ]; then
+      python3 -c "import json; p='$CFG_FILE'; d=json.load(open(p)); d['enabled']=False; json.dump(d, open(p,'w'), indent=2)"
+      echo "[archon] DISABLED for $(pwd). All hooks are now silent no-ops."
+    else
+      echo "[archon] Not configured in this directory."
+    fi
+    ;;
+
+  stop|kill)
+    mkdir -p "$CFG_DIR"
+    date -u +"%Y-%m-%dT%H:%M:%SZ" > "${CFG_DIR}/STOP_ALL_WRITES"
+    echo "[archon] KILL SWITCH ENGAGED. All autonomous writes are blocked until 'archon resume'."
+    ;;
+
+  resume)
+    rm -f "${CFG_DIR}/STOP_ALL_WRITES"
+    echo "[archon] Kill switch cleared."
+    ;;
+
+  status)
+    if [ ! -f "$CFG_FILE" ]; then
+      echo "[archon] OFF (not initialized in this project)."
+      exit 0
+    fi
+    cat "$CFG_FILE"
+    if [ -f "${CFG_DIR}/STOP_ALL_WRITES" ]; then
+      echo "WARNING: STOP_ALL_WRITES kill switch is ACTIVE."
+    fi
+    ;;
+
+  doctor)
+    python3 - "${PLUGIN_DIR}" << 'PY'
+import json, pathlib, shutil, sys
+plugin = pathlib.Path(sys.argv[1])
+root = pathlib.Path.cwd()
+cfg_path = root / ".archon/config.json"
+settings_path = root / ".claude/settings.local.json"
+autocompact = None
+if settings_path.exists():
+    try:
+        autocompact = json.loads(settings_path.read_text(encoding="utf-8")).get("env", {}).get("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE")
+    except Exception:
+        pass
+report = {
+    "plugin_dir": str(plugin),
+    "project_root": str(root),
+    "configured": cfg_path.exists(),
+    "enabled": json.loads(cfg_path.read_text()).get("enabled") if cfg_path.exists() else False,
+    "kill_switch_active": (root / ".archon/STOP_ALL_WRITES").exists(),
+    "boss_key_enrolled": (root / ".archon/boss_owner.pub").exists(),
+    "claude_autocompact_pct": autocompact,
+    "tools_on_path": {
+        "python3": bool(shutil.which("python3")),
+        "git": bool(shutil.which("git")),
+        "ssh-keygen": bool(shutil.which("ssh-keygen")),
+        "bwrap": bool(shutil.which("bwrap")),
+        "lean": bool(shutil.which("lean")),
+        "claude": bool(shutil.which("claude")),
+        "codex": bool(shutil.which("codex")),
+    },
+}
+print(json.dumps(report, indent=2))
+PY
+    ;;
+
+  map)
+    python3 "${PLUGIN_DIR}/scripts/map_codebase.py" "$@"
+    ;;
+
+  score)
+    python3 "${PLUGIN_DIR}/scripts/score_repo.py"
+    ;;
+
+  enroll-key)
+    python3 "${PLUGIN_DIR}/scripts/boss_auth.py" enroll-key "$@"
+    ;;
+
+  approve)
+    python3 "${PLUGIN_DIR}/scripts/boss_auth.py" approve "$@"
+    ;;
+
+  lease)
+    python3 "${PLUGIN_DIR}/scripts/swarm_leases.py" "$@"
+    ;;
+
+  decide)
+    python3 "${PLUGIN_DIR}/scripts/decision_matrix.py" "$@"
+    ;;
+
+  lean-check)
+    python3 "${PLUGIN_DIR}/scripts/lean_verify.py"
+    ;;
+
+  sandbox)
+    python3 "${PLUGIN_DIR}/scripts/sandbox_run.py" "$@"
+    ;;
+
+  mcp-serve)
+    python3 "${PLUGIN_DIR}/scripts/archon_mcp.py"
+    ;;
+
+  test)
+    python3 -m unittest discover -s "${PLUGIN_DIR}/tests" -v "$@"
+    ;;
+
+  *)
+    cat <<EOF
+Archon v1.4.0 — Per-Project Autonomous SaaS Harness (Claude Code · Codex · Antigravity)
+
+Usage: archon <command>
+
+Commands:
+  on [--mode brownfield|greenfield] [--hosts claude,codex,antigravity] [--dry-run]
+  off                                 Disable Archon for this project (hooks become no-ops)
+  status                              Show toggle state & config
+  doctor                              Inspect environment, hooks, compaction & enrolled keys
+  map [--detect-only]                 Detect memory systems & map non-test code (with .archonignore + trace invalidation)
+  score                               Run deterministic 0-100 readiness scorecard
+  enroll-key <pubkey>                 Enroll Boss OpenSSH Ed25519 public key for signed approvals
+  approve <scope> <digest> [opts]     Issue expiring single-use Boss approval receipt
+  lease <claim|release|status> ...    Manage disjoint-path swarm worker leases
+  decide <options.json>               Run weighted decision matrix with veto & sensitivity analysis
+  lean-check                          Audit kernel-lean/ for sorry/admit/axiom/unsafe/extern holes
+  sandbox -- <cmd>                    Run verification command in Linux Bubblewrap sandbox
+  mcp-serve                           Start read-only stdio MCP server for host agents
+  stop | resume                       Engage or clear global write kill switch
+  test                                Run Archon's end-to-end self-test suite
+EOF
+    ;;
+esac

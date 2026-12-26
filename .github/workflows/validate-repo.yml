@@ -1,0 +1,32 @@
+name: Validate Archon Repository
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Shell Scripts
+        run: |
+          bash -n archon install.sh hooks/scripts/*.sh
+      - name: Validate Python Utilities
+        run: |
+          python3 -m py_compile scripts/*.py
+      - name: Validate JSON Manifests & Skill Frontmatter
+        run: |
+          python3 - << 'PY'
+          import json
+          from pathlib import Path
+          for p in Path('.').rglob('*.json'):
+              json.loads(p.read_text(encoding='utf-8'))
+          for s in Path('skills').glob('*/SKILL.md'):
+              txt = s.read_text(encoding='utf-8')
+              assert txt.startswith('---'), f"Missing frontmatter in {s}"
+              assert 'name:' in txt and 'description:' in txt, f"Incomplete frontmatter in {s}"
+          print("ALL ARCHON REPO CHECKS PASSED")
+          PY

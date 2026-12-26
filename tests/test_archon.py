@@ -1,0 +1,666 @@
+#!/usr/bin/env python3
+"""End-to-end automated test suite verifying Archon's CLI, hooks, guardrails,
+codebase cartography, /no-comments ratchet, pre-compact handoff, and 0-100 scorecard.
+
+Run via:
+    ./archon test
+    python3 -m unittest discover -s tests -v
+"""
+
+import json
+import os
+import pathlib
+import py_compile
+import subprocess
+import tempfile
+import unittest
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+ARCHON_BIN = str(REPO_ROOT / "archon")
+HOOKS_DIR = REPO_ROOT / "hooks" / "scripts"
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+
+
+def clean_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k != "BASH_ENV"}
+    if extra:
+        env.update(extra)
+    return env
+
+
+def run_cmd(
+    args: list[str],
+    cwd: pathlib.Path,
+    stdin_text: str | None = None,
+    extra_env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        args,
+        cwd=cwd,
+        env=clean_env(extra_env),
+        input=stdin_text,
+        text=True,
+        capture_output=True,
+    )
+
+
+def init_git_repo(path: pathlib.Path) -> None:
+    run_cmd(["git", "init", "-q"], cwd=path)
+    run_cmd(["git", "config", "user.email", "boss@example.com"], cwd=path)
+    run_cmd(["git", "config", "user.name", "Boss"], cwd=path)
+
+
+class TestRepoIntegrity(unittest.TestCase):
+    def test_all_json_files_valid(self):
+        json_files = list(REPO_ROOT.rglob("*.json"))
+        self.assertGreaterEqual(len(json_files), 4)
+        for jf in json_files:
+            with self.subTest(file=str(jf.relative_to(REPO_ROOT))):
+                data = json.loads(jf.read_text(encoding="utf-8"))
+                self.assertIsInstance(data, dict)
+
+        plugin = json.loads((REPO_ROOT / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual(plugin["name"], "archon")
+        self.assertEqual(plugin["version"], "1.4.0")
+
+    def test_all_shell_scripts_syntax_and_executable(self):
+        scripts = list((REPO_ROOT / "hooks/scripts").glob("*.sh")) + [
+            REPO_ROOT / "archon",
+            REPO_ROOT / "install.sh",
+        ]
+        for sp in scripts:
+            with self.subTest(script=str(sp.relative_to(REPO_ROOT))):
+                self.assertTrue(os.access(sp, os.X_OK), f"{sp} is not executable")
+                res = run_cmd(["bash", "-n", str(sp)], cwd=REPO_ROOT)
+                self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_all_python_scripts_compile(self):
+        for pp in SCRIPTS_DIR.glob("*.py"):
+            with self.subTest(script=pp.name):
+                py_compile.compile(str(pp), doraise=True)
+
+    def test_all_skills_and_commands_have_valid_frontmatter(self):
+        skills = sorted(REPO_ROOT.glob("skills/*/SKILL.md"))
+        self.assertEqual(len(skills), 13)
+        for sp in skills:
+            txt = sp.read_text(encoding="utf-8")
+            self.assertTrue(txt.startswith("---\n"), f"Missing frontmatter in {sp}")
+            self.assertIn("name:", txt)
+            self.assertIn("description:", txt)
+
+        commands = sorted(REPO_ROOT.glob("commands/*.md"))
+        self.assertGreaterEqual(len(commands), 7)
+        for cp in commands:
+            txt = cp.read_text(encoding="utf-8")
+            self.assertTrue(txt.startswith("---\n"), f"Missing frontmatter in {cp}")
+            self.assertIn("description:", txt)
+
+
+class TestToggleLifecycle(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory(dir=REPO_ROOT.parent)
+        self.proj = pathlib.Path(self.td.name)
+        init_git_repo(self.proj)
+
+    def tearDown(self):
+        self.td.cleanup()
+
+    def test_on_seeds_all_artifacts_and_cross_harness_links(self):
+        st_before = run_cmd([ARCHON_BIN, "status"], cwd=self.proj)
+        self.assertEqual(st_before.returncode, 0)
+        self.assertIn("OFF", st_before.stdout)
+
+        res = run_cmd([ARCHON_BIN, "on", "--mode", "brownfield"], cwd=self.proj)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("ENABLED", res.stdout)
+
+        expected_files = [
+            "AGENTS.md",
+            "CLAUDE.md",
+            "GLOSSARY.md",
+            "DONE.md",
+            "REVIEW.md",
+            "VERIFY.md",
+            "docs/PRODUCT.md",
+            "docs/DESIGN.md",
+            "docs/SECURITY.md",
+            "docs/memory/MEMORY.md",
+            ".archon/config.json",
+            ".archon/SCORE_RUBRIC.json",
+            ".archon/tools/REGISTRY.md",
+            ".archon/verifiers/README.md",
+            ".archon/dead-ends.md",
+            ".github/workflows/cyber-first-ci.yml",
+            ".claude/settings.local.json",
+        ]
+        for rel in expected_files:
+            self.assertTrue((self.proj / rel).exists(), f"Missing {rel}")
+
+        self.assertTrue((self.proj / "CLAUDE.md").is_symlink())
+
+        settings = json.loads((self.proj / ".claude/settings.local.json").read_text(encoding="utf-8"))
+        self.assertEqual(settings["env"]["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"], "40")
+        for hook_name in ("SessionStart", "PreToolUse", "PostToolUse", "PreCompact"):
+            self.assertIn(hook_name, settings["hooks"])
+
+        for harness_dir in (".claude/skills", ".codex/skills", ".agents/skills"):
+            linked = sorted((self.proj / harness_dir).iterdir())
+            self.assertEqual(len(linked), 13, f"Expected 13 skills in {harness_dir}")
+
+        linked_cmds = sorted((self.proj / ".claude/commands").glob("*.md"))
+        self.assertGreaterEqual(len(linked_cmds), 7)
+
+    def test_on_does_not_overwrite_existing_user_docs(self):
+        (self.proj / "docs").mkdir(parents=True, exist_ok=True)
+        (self.proj / "docs/PRODUCT.md").write_text("# Custom Boss Product Principles\n", encoding="utf-8")
+        (self.proj / "AGENTS.md").write_text("# Custom Constitution\n", encoding="utf-8")
+
+        res = run_cmd([ARCHON_BIN, "on", "--mode", "greenfield"], cwd=self.proj)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual((self.proj / "docs/PRODUCT.md").read_text(encoding="utf-8"), "# Custom Boss Product Principles\n")
+        self.assertEqual((self.proj / "AGENTS.md").read_text(encoding="utf-8"), "# Custom Constitution\n")
+
+        cfg = json.loads((self.proj / ".archon/config.json").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["mode"], "greenfield")
+        self.assertTrue(cfg["enabled"])
+
+    def test_off_turns_all_hooks_into_silent_noops(self):
+        run_cmd([ARCHON_BIN, "on"], cwd=self.proj)
+        off = run_cmd([ARCHON_BIN, "off"], cwd=self.proj)
+        self.assertEqual(off.returncode, 0)
+        self.assertIn("DISABLED", off.stdout)
+
+        s = run_cmd([str(HOOKS_DIR / "session-start.sh")], cwd=self.proj)
+        self.assertEqual(s.returncode, 0)
+        self.assertEqual(s.stdout.strip(), "")
+
+        danger = json.dumps({"tool_name": "Bash", "tool_input": {"command": "git push --force"}})
+        p = run_cmd([str(HOOKS_DIR / "pre-tool-use.sh")], cwd=self.proj, stdin_text=danger)
+        self.assertEqual(p.returncode, 0)
+
+        c = run_cmd([str(HOOKS_DIR / "pre-compact-handoff.sh")], cwd=self.proj)
+        self.assertEqual(c.returncode, 0)
+        self.assertFalse((self.proj / ".archon/handoff-latest.md").exists())
+
+
+class TestKillSwitch(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory(dir=REPO_ROOT.parent)
+        self.proj = pathlib.Path(self.td.name)
+        init_git_repo(self.proj)
+        run_cmd([ARCHON_BIN, "on"], cwd=self.proj)
+
+    def tearDown(self):
+        self.td.cleanup()
+
+    def test_stop_blocks_all_writes_until_resume(self):
+        st = run_cmd([ARCHON_BIN, "stop"], cwd=self.proj)
+        self.assertEqual(st.returncode, 0)
+        self.assertTrue((self.proj / ".archon/STOP_ALL_WRITES").exists())
+
+        ss = run_cmd([str(HOOKS_DIR / "session-start.sh")], cwd=self.proj)
+        self.assertIn("KILL SWITCH ACTIVE", ss.stdout)
+
+        benign = json.dumps({"tool_name": "Write", "tool_input": {"file_path": "src/hello.ts", "content": "export const x = 1;"}})
+        blocked = run_cmd([str(HOOKS_DIR / "pre-tool-use.sh")], cwd=self.proj, stdin_text=benign)
+        self.assertEqual(blocked.returncode, 2)
+        self.assertIn("kill switch", blocked.stderr.lower())
+
+        rs = run_cmd([ARCHON_BIN, "resume"], cwd=self.proj)
+        self.assertEqual(rs.returncode, 0)
+        self.assertFalse((self.proj / ".archon/STOP_ALL_WRITES").exists())
+
+        allowed = run_cmd([str(HOOKS_DIR / "pre-tool-use.sh")], cwd=self.proj, stdin_text=benign)
+        self.assertEqual(allowed.returncode, 0)
+
+
+class TestPreToolUseGuardrails(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory(dir=REPO_ROOT.parent)
+        self.proj = pathlib.Path(self.td.name)
+        init_git_repo(self.proj)
+        run_cmd([ARCHON_BIN, "on"], cwd=self.proj)
+        self.hook = str(HOOKS_DIR / "pre-tool-use.sh")
+
+    def tearDown(self):
+        self.td.cleanup()
+
+    def test_blocks_destructive_bash_allows_safe_bash(self):
+        for cmd in (
+            "git push origin main --force",
+            "git reset --hard HEAD~1",
+            "git clean -fdx",
+            "git branch -D main",
+            "rm -rf /",
+        ):
+            with self.subTest(cmd=cmd):
+                payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}})
+                res = run_cmd([self.hook], cwd=self.proj, stdin_text=payload)
+                self.assertEqual(res.returncode, 2, f"Should have blocked: {cmd}")
+
+        for safe in ("git status", "python3 -m unittest", "npm test"):
+            with self.subTest(safe=safe):
+                payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": safe}})
+                res = run_cmd([self.hook], cwd=self.proj, stdin_text=payload)
+                self.assertEqual(res.returncode, 0, f"Should have allowed: {safe}")
+
+    def test_verifier_and_governance_immutability_and_boss_override(self):
+        protected_paths = [
+            ".archon/verifiers/perf.py",
+            ".archon/SCORE_RUBRIC.json",
+            ".archon/config.json",
+            "scripts/score_repo.py",
+            "evals/heldout/case1.json",
+            "benchmarks/latency.py",
+            ".github/workflows/cyber-first-ci.yml",
+            "AGENTS.md",
+            "infra/iam/admin.tf",
+        ]
+        for path in protected_paths:
+            with self.subTest(path=path):
+                payload = json.dumps({"tool_name": "Edit", "tool_input": {"file_path": path}})
+                res = run_cmd([self.hook], cwd=self.proj, stdin_text=payload)
+                self.assertEqual(res.returncode, 2, f"Should have blocked edit to {path}")
+
+                approved = run_cmd(
+                    [self.hook],
+                    cwd=self.proj,
+                    stdin_text=payload,
+                    extra_env={"ARCHON_BOSS_APPROVED": "1"},
+                )
+                self.assertEqual(approved.returncode, 0, f"Boss override failed for {path}")
+
+    def test_memory_secret_guard(self):
+        secrets = [
+            "aws_key = AKIAIOSFODNN7EXAMPLE",
+            "openai = sk-abcdefghijklmnopqrstuvwxyz1234",
+            "token = ghp_abcdefghijklmnopqrstuvwxyz1234",
+            "-----BEGIN RSA PRIVATE KEY-----\nMIIE...",
+            "password = supersecretvalue123",
+        ]
+        for secret in secrets:
+            with self.subTest(secret=secret[:20]):
+                payload = json.dumps({
+                    "tool_name": "Write",
+                    "tool_input": {"file_path": "docs/memory/creds.md", "content": secret},
+                })
+                res = run_cmd([self.hook], cwd=self.proj, stdin_text=payload)
+                self.assertEqual(res.returncode, 2, "Should have blocked secret write in docs/memory/")
+
+        clean_fact = json.dumps({
+            "tool_name": "Write",
+            "tool_input": {
+                "file_path": "docs/memory/auth-invariant.md",
+                "content": "# Auth Invariant\nAll tenant queries require org_id RLS predicate.\n",
+            },
+        })
+        ok = run_cmd([self.hook], cwd=self.proj, stdin_text=clean_fact)
+        self.assertEqual(ok.returncode, 0)
+
+
+class TestNoCommentsEnforcement(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory(dir=REPO_ROOT.parent)
+        self.proj = pathlib.Path(self.td.name)
+        init_git_repo(self.proj)
+        run_cmd([ARCHON_BIN, "on", "--mode", "brownfield"], cwd=self.proj)
+        self.checker = str(SCRIPTS_DIR / "no_comments_check.py")
+
+    def tearDown(self):
+        self.td.cleanup()
+
+    def test_all_mode_flags_comments_and_respects_allowlist(self):
+        (self.proj / "src").mkdir()
+        (self.proj / "src/clean.py").write_text(
+            "#!/usr/bin/env python3\n# -*- coding: utf-8 -*-\ndef add(a, b):\n    return a + b\n",
+            encoding="utf-8",
+        )
+        ok = run_cmd(["python3", self.checker, "--all"], cwd=self.proj)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+
+        (self.proj / "src/bad.ts").write_text("// redundant comment\nexport const x = 1;\n", encoding="utf-8")
+        fail = run_cmd(["python3", self.checker, "--all"], cwd=self.proj)
+        self.assertEqual(fail.returncode, 1)
+        self.assertIn("src/bad.ts:1", fail.stderr)
+
+    def test_diff_mode_brownfield_ratchet(self):
+        (self.proj / "src").mkdir()
+        legacy = self.proj / "src/legacy.ts"
+        legacy.write_text("// pre-existing legacy comment\nexport const a = 1;\n", encoding="utf-8")
+        run_cmd(["git", "add", "src/legacy.ts"], cwd=self.proj)
+        run_cmd(["git", "commit", "-q", "-m", "legacy"], cwd=self.proj)
+
+        # Clean edit preserves legacy comment without failing --diff
+        legacy.write_text("// pre-existing legacy comment\nexport const a = 2;\n", encoding="utf-8")
+        ok = run_cmd(["python3", self.checker, "--diff"], cwd=self.proj)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+
+        # Adding a new comment trips --diff
+        legacy.write_text("// pre-existing legacy comment\n// newly added comment\nexport const a = 2;\n", encoding="utf-8")
+        fail = run_cmd(["python3", self.checker, "--diff"], cwd=self.proj)
+        self.assertEqual(fail.returncode, 1)
+        self.assertIn("newly added comment", fail.stderr)
+
+
+class TestPreCompactHandoff(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory(dir=REPO_ROOT.parent)
+        self.proj = pathlib.Path(self.td.name)
+        init_git_repo(self.proj)
+        (self.proj / "README.md").write_text("# Demo\n", encoding="utf-8")
+        run_cmd(["git", "add", "README.md"], cwd=self.proj)
+        run_cmd(["git", "commit", "-q", "-m", "initial"], cwd=self.proj)
+        run_cmd([ARCHON_BIN, "on"], cwd=self.proj)
+
+    def tearDown(self):
+        self.td.cleanup()
+
+    def test_writes_lossless_handoff_snapshot(self):
+        res = run_cmd([str(HOOKS_DIR / "pre-compact-handoff.sh")], cwd=self.proj)
+        self.assertEqual(res.returncode, 0)
+        handoff = self.proj / ".archon/handoff-latest.md"
+        self.assertTrue(handoff.exists())
+        text = handoff.read_text(encoding="utf-8")
+        self.assertIn("40% context threshold", text)
+        self.assertIn("initial", text)
+        self.assertIn(".archon/dead-ends.md", text)
+
+
+class TestCodebaseCartography(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory(dir=REPO_ROOT.parent)
+        self.proj = pathlib.Path(self.td.name)
+        init_git_repo(self.proj)
+        run_cmd([ARCHON_BIN, "on"], cwd=self.proj)
+
+    def tearDown(self):
+        self.td.cleanup()
+
+    def test_detects_memory_systems_and_skips_tests(self):
+        (self.proj / ".code-graph").mkdir()
+        (self.proj / ".obsidian").mkdir()
+        (self.proj / "services/billing").mkdir(parents=True)
+        (self.proj / "services/billing/stripe.ts").write_text("export function charge() { return true; }\n", encoding="utf-8")
+        (self.proj / "services/billing/stripe.test.ts").write_text("test('charge', () => {});\n", encoding="utf-8")
+        (self.proj / "services/billing/__tests__").mkdir()
+        (self.proj / "services/billing/__tests__/spec.ts").write_text("expect(1).toBe(1);\n", encoding="utf-8")
+
+        detect = run_cmd([ARCHON_BIN, "map", "--detect-only"], cwd=self.proj)
+        self.assertEqual(detect.returncode, 0, detect.stderr)
+        ddata = json.loads(detect.stdout)
+        self.assertIn("code-graph", ddata["detected"])
+        self.assertIn("obsidian", ddata["detected"])
+        self.assertFalse((self.proj / "docs/context/SYSTEM_MAP.md").exists())
+
+        mapped = run_cmd([ARCHON_BIN, "map"], cwd=self.proj)
+        self.assertEqual(mapped.returncode, 0, mapped.stderr)
+        mdata = json.loads(mapped.stdout)
+        self.assertEqual(mdata["summary"]["non_test_code_files_scanned"], 1)
+        self.assertGreaterEqual(mdata["summary"]["test_files_skipped"], 1)
+        dep_raw = (self.proj / "docs/context/DEPENDENCY_GRAPH.json").read_text(encoding="utf-8")
+        self.assertIn("stripe.ts", dep_raw)
+        self.assertNotIn("stripe.test.ts", dep_raw)
+        self.assertNotIn("spec.ts", dep_raw)
+        self.assertTrue((self.proj / "docs/context/SYSTEM_MAP.md").exists())
+        self.assertTrue((self.proj / "docs/context/DEPENDENCY_GRAPH.json").exists())
+
+
+class TestDeterministicScorecard(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory(dir=REPO_ROOT.parent)
+        self.proj = pathlib.Path(self.td.name)
+        init_git_repo(self.proj)
+        run_cmd([ARCHON_BIN, "on", "--mode", "brownfield"], cwd=self.proj)
+        (self.proj / "src").mkdir()
+        (self.proj / "src/app.ts").write_text("export const ok = true;\n", encoding="utf-8")
+        run_cmd([ARCHON_BIN, "map"], cwd=self.proj)
+
+    def tearDown(self):
+        self.td.cleanup()
+
+    def test_score_progression_and_prod_swarm_gate(self):
+        r1 = run_cmd([ARCHON_BIN, "score"], cwd=self.proj)
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        s1 = json.loads(r1.stdout)
+        self.assertEqual(s1["max_score"], 100)
+        self.assertEqual(s1["total_score"], 80)
+        self.assertFalse(s1["prod_swarm_unlocked"])
+
+        # Add verified API service standard + ADR -> reaches 100 and unlocks prod swarm
+        (self.proj / "docs/standards/services/aws.md").write_text("# AWS SDK v3 Verified Standard\n", encoding="utf-8")
+        (self.proj / "docs/adrs/0001-stack.md").write_text("# ADR 0001\n", encoding="utf-8")
+        r2 = run_cmd([ARCHON_BIN, "score"], cwd=self.proj)
+        s2 = json.loads(r2.stdout)
+        self.assertEqual(s2["total_score"], 100)
+        self.assertTrue(s2["prod_swarm_unlocked"])
+
+        # Optional Lean 4 kernel with `sorry` drops score by 10
+        (self.proj / "kernel-lean").mkdir()
+        (self.proj / "kernel-lean/Main.lean").write_text("theorem t : True := by sorry\n", encoding="utf-8")
+        r3 = run_cmd([ARCHON_BIN, "score"], cwd=self.proj)
+        s3 = json.loads(r3.stdout)
+        self.assertEqual(s3["total_score"], 90)
+
+        (self.proj / "kernel-lean/Main.lean").write_text("theorem t : True := by trivial\n", encoding="utf-8")
+        r4 = run_cmd([ARCHON_BIN, "score"], cwd=self.proj)
+        s4 = json.loads(r4.stdout)
+        self.assertEqual(s4["total_score"], 100)
+
+
+
+
+class TestDoctorAndDryRun(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory(dir=REPO_ROOT.parent)
+        self.proj = pathlib.Path(self.td.name)
+        init_git_repo(self.proj)
+
+    def tearDown(self):
+        self.td.cleanup()
+
+    def test_dry_run_makes_no_writes_and_hosts_filter_works(self):
+        dr = run_cmd([ARCHON_BIN, "on", "--dry-run", "--hosts", "claude"], cwd=self.proj)
+        self.assertEqual(dr.returncode, 0, dr.stderr)
+        self.assertIn("dry-run", dr.stdout)
+        self.assertFalse((self.proj / ".archon/config.json").exists())
+
+        on = run_cmd([ARCHON_BIN, "on", "--hosts", "claude"], cwd=self.proj)
+        self.assertEqual(on.returncode, 0, on.stderr)
+        self.assertTrue((self.proj / ".claude/skills").exists())
+        self.assertFalse((self.proj / ".codex/skills").exists())
+        self.assertFalse((self.proj / ".agents/skills").exists())
+
+        doc = run_cmd([ARCHON_BIN, "doctor"], cwd=self.proj)
+        self.assertEqual(doc.returncode, 0, doc.stderr)
+        ddata = json.loads(doc.stdout)
+        self.assertTrue(ddata["enabled"])
+        self.assertEqual(ddata["claude_autocompact_pct"], "40")
+
+
+class TestBossCryptographicAuth(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory(dir=REPO_ROOT.parent)
+        self.proj = pathlib.Path(self.td.name)
+        init_git_repo(self.proj)
+        run_cmd([ARCHON_BIN, "on"], cwd=self.proj)
+
+    def tearDown(self):
+        self.td.cleanup()
+
+    def test_ed25519_signed_approval_and_pretooluse_enforcement(self):
+        key_dir = self.proj / "tmp_keys"
+        key_dir.mkdir()
+        priv = key_dir / "boss_ed25519"
+        pub = key_dir / "boss_ed25519.pub"
+        kg = run_cmd(["ssh-keygen", "-t", "ed25519", "-N", "", "-f", str(priv), "-q"], cwd=self.proj)
+        self.assertEqual(kg.returncode, 0, kg.stderr)
+
+        en = run_cmd([ARCHON_BIN, "enroll-key", str(pub)], cwd=self.proj)
+        self.assertEqual(en.returncode, 0, en.stderr)
+
+        hook = str(HOOKS_DIR / "pre-tool-use.sh")
+        target = ".archon/verifiers/perf.py"
+        payload = json.dumps({"tool_name": "Edit", "tool_input": {"file_path": target}})
+
+        env_only = run_cmd([hook], cwd=self.proj, stdin_text=payload, extra_env={"ARCHON_BOSS_APPROVED": "1"})
+        self.assertEqual(env_only.returncode, 2)
+
+        unsigned = run_cmd([ARCHON_BIN, "approve", "protected-edit", target], cwd=self.proj)
+        self.assertNotEqual(unsigned.returncode, 0)
+
+        msg_file = key_dir / "payload.txt"
+        msg_file.write_text(f"protected-edit:{target}:", encoding="utf-8")
+        sg = run_cmd(["ssh-keygen", "-Y", "sign", "-f", str(priv), "-n", "archon-boss-approval", str(msg_file)], cwd=self.proj)
+        self.assertEqual(sg.returncode, 0, sg.stderr)
+        sig_file = key_dir / "payload.txt.sig"
+
+        ap = run_cmd([ARCHON_BIN, "approve", "protected-edit", target, "--sig", str(sig_file)], cwd=self.proj)
+        self.assertEqual(ap.returncode, 0, ap.stderr)
+
+        allowed = run_cmd([hook], cwd=self.proj, stdin_text=payload)
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+
+
+class TestSwarmLeases(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory(dir=REPO_ROOT.parent)
+        self.proj = pathlib.Path(self.td.name)
+        init_git_repo(self.proj)
+        run_cmd([ARCHON_BIN, "on"], cwd=self.proj)
+
+    def tearDown(self):
+        self.td.cleanup()
+
+    def test_disjoint_leases_overlap_refusal_and_cap(self):
+        c1 = run_cmd([ARCHON_BIN, "lease", "claim", "--worker", "w1", "--paths", "services/billing"], cwd=self.proj)
+        self.assertEqual(c1.returncode, 0, c1.stderr)
+
+        overlap = run_cmd([ARCHON_BIN, "lease", "claim", "--worker", "w2", "--paths", "services/billing/stripe.ts"], cwd=self.proj)
+        self.assertNotEqual(overlap.returncode, 0)
+        self.assertIn("overlap", overlap.stderr.lower())
+
+        c2 = run_cmd([ARCHON_BIN, "lease", "claim", "--worker", "w2", "--paths", "services/auth"], cwd=self.proj)
+        c3 = run_cmd([ARCHON_BIN, "lease", "claim", "--worker", "w3", "--paths", "services/notify"], cwd=self.proj)
+        self.assertEqual(c2.returncode, 0)
+        self.assertEqual(c3.returncode, 0)
+
+        c4 = run_cmd([ARCHON_BIN, "lease", "claim", "--worker", "w4", "--paths", "services/search"], cwd=self.proj)
+        self.assertNotEqual(c4.returncode, 0)
+        self.assertIn("cap", c4.stderr.lower())
+
+        rel = run_cmd([ARCHON_BIN, "lease", "release", "--worker", "w1"], cwd=self.proj)
+        self.assertEqual(rel.returncode, 0)
+        c4_ok = run_cmd([ARCHON_BIN, "lease", "claim", "--worker", "w4", "--paths", "services/search"], cwd=self.proj)
+        self.assertEqual(c4_ok.returncode, 0, c4_ok.stderr)
+
+
+class TestDecisionMatrix(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory(dir=REPO_ROOT.parent)
+        self.proj = pathlib.Path(self.td.name)
+
+    def tearDown(self):
+        self.td.cleanup()
+
+    def test_weighted_scoring_veto_and_sensitivity(self):
+        spec = {
+            "weights": {"security": 40, "cost": 35, "speed": 25},
+            "options": [
+                {"name": "OptionA", "scores": {"security": 5, "cost": 3, "speed": 4}},
+                {"name": "OptionB", "scores": {"security": 3, "cost": 5, "speed": 4}},
+                {"name": "OptionBad", "hard_vetoes": ["No tenant RLS"], "scores": {"security": 5, "cost": 5, "speed": 5}},
+            ],
+        }
+        sp = self.proj / "options.json"
+        sp.write_text(json.dumps(spec), encoding="utf-8")
+        res = run_cmd([ARCHON_BIN, "decide", str(sp)], cwd=self.proj)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual(data["recommended"], "OptionA")
+        self.assertEqual(len(data["disqualified"]), 1)
+        self.assertEqual(data["disqualified"][0]["name"], "OptionBad")
+        self.assertTrue(any(f["new_winner"] == "OptionB" for f in data["sensitivity_flips"]))
+
+
+class TestLeanHoleAudit(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory(dir=REPO_ROOT.parent)
+        self.proj = pathlib.Path(self.td.name)
+
+    def tearDown(self):
+        self.td.cleanup()
+
+    def test_rejects_axiom_and_accepts_clean_tenant_kernel(self):
+        (self.proj / "kernel-lean").mkdir()
+        (self.proj / "kernel-lean/Tenant.lean").write_text(
+            (REPO_ROOT / "templates/lean/Tenant.lean").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        ok = run_cmd([ARCHON_BIN, "lean-check"], cwd=self.proj)
+        self.assertEqual(ok.returncode, 0, ok.stdout)
+
+        (self.proj / "kernel-lean/Cheat.lean").write_text("axiom fake : False\n", encoding="utf-8")
+        bad = run_cmd([ARCHON_BIN, "lean-check"], cwd=self.proj)
+        self.assertEqual(bad.returncode, 1)
+        self.assertIn("axiom", bad.stdout)
+
+
+class TestArchonIgnoreAndTraceInvalidation(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory(dir=REPO_ROOT.parent)
+        self.proj = pathlib.Path(self.td.name)
+        init_git_repo(self.proj)
+        run_cmd([ARCHON_BIN, "on"], cwd=self.proj)
+
+    def tearDown(self):
+        self.td.cleanup()
+
+    def test_archonignore_excludes_private_vault_and_tracks_changes(self):
+        (self.proj / ".archonignore").write_text("private_vault/\n", encoding="utf-8")
+        (self.proj / "private_vault").mkdir()
+        (self.proj / "private_vault/notes.ts").write_text("export const secret = 1;\n", encoding="utf-8")
+        (self.proj / "src").mkdir()
+        (self.proj / "src/app.ts").write_text("export const v = 1;\n", encoding="utf-8")
+
+        m1 = run_cmd([ARCHON_BIN, "map"], cwd=self.proj)
+        self.assertEqual(m1.returncode, 0, m1.stderr)
+        g1 = json.loads((self.proj / "docs/context/DEPENDENCY_GRAPH.json").read_text(encoding="utf-8"))
+        self.assertIn("src/app.ts", g1["file_hashes"])
+        self.assertNotIn("private_vault/notes.ts", g1["file_hashes"])
+
+        (self.proj / "src/app.ts").write_text("export const v = 2;\n", encoding="utf-8")
+        m2 = run_cmd([ARCHON_BIN, "map"], cwd=self.proj)
+        self.assertEqual(m2.returncode, 0, m2.stderr)
+        g2 = json.loads((self.proj / "docs/context/DEPENDENCY_GRAPH.json").read_text(encoding="utf-8"))
+        self.assertIn("src/app.ts", g2["changed_since_last_map"])
+
+
+class TestReadOnlyMcpServer(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory(dir=REPO_ROOT.parent)
+        self.proj = pathlib.Path(self.td.name)
+        init_git_repo(self.proj)
+        run_cmd([ARCHON_BIN, "on"], cwd=self.proj)
+
+    def tearDown(self):
+        self.td.cleanup()
+
+    def test_mcp_initialize_list_and_call_status(self):
+        reqs = "\n".join([
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+            json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "archon_status"}}),
+        ]) + "\n"
+        res = run_cmd([ARCHON_BIN, "mcp-serve"], cwd=self.proj, stdin_text=reqs)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        lines = [json.loads(l) for l in res.stdout.strip().splitlines()]
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(lines[0]["result"]["serverInfo"]["name"], "archon-readonly-mcp")
+        self.assertEqual(len(lines[1]["result"]["tools"]), 4)
+        status_payload = json.loads(lines[2]["result"]["content"][0]["text"])
+        self.assertTrue(status_payload["configured"])
+        self.assertTrue(status_payload["config"]["enabled"])
+
+
+if __name__ == "__main__":
+    unittest.main()

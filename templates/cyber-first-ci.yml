@@ -1,0 +1,72 @@
+name: Cyber-First CI & Verification Gate
+
+on:
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "0 3 * * *"
+
+jobs:
+  pr-8-layer-gate:
+    name: 8-Layer Fail-Fast PR Gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 1. No-Comments Ratchet Check
+        run: |
+          if [ -f ".archon/config.json" ] && [ -f "$HOME/.archon/scripts/no_comments_check.py" ]; then
+            MODE=$(python3 -c "import json; print(json.load(open('.archon/config.json')).get('mode','brownfield'))")
+            FLAG=$([ "$MODE" = "greenfield" ] && echo "--all" || echo "--diff")
+            python3 "$HOME/.archon/scripts/no_comments_check.py" "$FLAG"
+          fi
+
+      - name: 2-4. Lint, Typecheck, Unit & Integration Tests
+        run: |
+          echo "Wire your stack command here (e.g., pnpm check && pnpm test, or pytest && ruff check)"
+
+      - name: 5. SAST (Semgrep)
+        uses: semgrep/semgrep-action@v1
+        continue-on-error: false
+
+      - name: 6. SCA (OSV-Scanner)
+        uses: google/osv-scanner-action/osv-scanner-action@v1
+        continue-on-error: false
+
+      - name: 7. Secret Scanning (Gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 8. IaC & Container Security (Trivy)
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: config
+          exit-code: "1"
+          severity: "CRITICAL,HIGH"
+
+  lean-4-kernel-gate:
+    name: Optional Lean 4 Verified Kernel Gate
+    runs-on: ubuntu-latest
+    if: hashFiles('kernel-lean/lakefile.*') != ''
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Zero sorry & Build Lean Kernel
+        run: |
+          if grep -rn "sorry" kernel-lean/; then
+            echo "ERROR: 'sorry' found in kernel-lean/"
+            exit 1
+          fi
+          echo "Install elan and run: cd kernel-lean && lake build"
+
+  nightly-red-team-dast:
+    name: Nightly DAST, Fuzzing & AI Red-Team
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Staging DAST / Promptfoo / AWS Security Agent Trigger
+        run: |
+          echo "Trigger OWASP ZAP / Nuclei against staging URL and npx promptfoo@latest redteam run for LLM surfaces"
