@@ -13,7 +13,14 @@ PLUGIN_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
 CMD="${1:-help}"
 shift || true
 
-CFG_DIR=".archon"
+GIT_COMMON="$(git rev-parse --git-common-dir 2>/dev/null || true)"
+if [ -n "$GIT_COMMON" ]; then
+  COMMON_ROOT="$(cd "$GIT_COMMON/.." && pwd)"
+  CFG_DIR="${COMMON_ROOT}/.archon"
+else
+  COMMON_ROOT="$(pwd)"
+  CFG_DIR=".archon"
+fi
 CFG_FILE="${CFG_DIR}/config.json"
 
 case "$CMD" in
@@ -71,6 +78,7 @@ EOF
     [ -f "${CFG_DIR}/tools/REGISTRY.md" ] || cp "${PLUGIN_DIR}/templates/tools/REGISTRY.md" "${CFG_DIR}/tools/REGISTRY.md"
     [ -f "${CFG_DIR}/verifiers/README.md" ] || cp "${PLUGIN_DIR}/templates/verifiers/README.md" "${CFG_DIR}/verifiers/README.md"
     [ -f "${CFG_DIR}/SCORE_RUBRIC.json" ] || cp "${PLUGIN_DIR}/templates/SCORE_RUBRIC.json" "${CFG_DIR}/SCORE_RUBRIC.json"
+    [ -f "${CFG_DIR}/MODEL_ROUTING.json" ] || cp "${PLUGIN_DIR}/templates/MODEL_ROUTING.json" "${CFG_DIR}/MODEL_ROUTING.json"
     [ -f ".github/workflows/cyber-first-ci.yml" ] || cp "${PLUGIN_DIR}/templates/cyber-first-ci.yml" ".github/workflows/cyber-first-ci.yml"
     touch "${CFG_DIR}/dead-ends.md"
 
@@ -222,6 +230,40 @@ PY
     python3 "${PLUGIN_DIR}/scripts/archon_mcp.py"
     ;;
 
+  route)
+    python3 "${PLUGIN_DIR}/scripts/model_routing.py" "$@"
+    ;;
+
+  worktree-sync)
+    if [ ! -f "$CFG_FILE" ]; then
+      echo "[archon] Not enabled in common repo (${COMMON_ROOT}). Run 'archon on' in main repo first." >&2
+      exit 1
+    fi
+    HOSTS=$(python3 -c "import json; print(json.load(open('$CFG_FILE')).get('hosts', 'claude,codex,antigravity'))")
+    IFS=',' read -ra HOST_ARR <<< "$HOSTS"
+    for h in "${HOST_ARR[@]}"; do
+      case "$h" in
+        claude)
+          mkdir -p .claude/skills .claude/commands
+          for s in "${PLUGIN_DIR}"/skills/*; do ln -sfn "$s" ".claude/skills/$(basename "$s")"; done
+          for c in "${PLUGIN_DIR}"/commands/*.md; do ln -sfn "$c" ".claude/commands/$(basename "$c")"; done
+          if [ -f "${COMMON_ROOT}/.claude/settings.local.json" ] && [ "$(pwd)" != "${COMMON_ROOT}" ]; then
+            cp "${COMMON_ROOT}/.claude/settings.local.json" ".claude/settings.local.json"
+          fi
+          ;;
+        codex)
+          mkdir -p .codex/skills
+          for s in "${PLUGIN_DIR}"/skills/*; do ln -sfn "$s" ".codex/skills/$(basename "$s")"; done
+          ;;
+        antigravity)
+          mkdir -p .agents/skills
+          for s in "${PLUGIN_DIR}"/skills/*; do ln -sfn "$s" ".agents/skills/$(basename "$s")"; done
+          ;;
+      esac
+    done
+    echo "[archon] Synced worktree $(pwd) -> shared state ${CFG_DIR} (hosts=${HOSTS})."
+    ;;
+
   test)
     python3 -m unittest discover -s "${PLUGIN_DIR}/tests" -v "$@"
     ;;
@@ -248,6 +290,8 @@ Commands:
   sandbox -- <cmd>                    Run verification command in Linux Bubblewrap sandbox
   mcp-serve                           Start read-only stdio MCP server for host agents
   stop | resume                       Engage or clear global write kill switch
+  route <show|for|check>              Inspect/validate Orca multi-model tier routing
+  worktree-sync                       Link host skills/hooks in a fresh git/Orca worktree
   test                                Run Archon's end-to-end self-test suite
 EOF
     ;;

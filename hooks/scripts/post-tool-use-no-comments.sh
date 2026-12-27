@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-CFG=".archon/config.json"
+GIT_COMMON="$(git rev-parse --git-common-dir 2>/dev/null || true)"
+if [ -n "$GIT_COMMON" ]; then
+  COMMON_ROOT="$(cd "$GIT_COMMON/.." && pwd)"
+  ARCHON_DIR="${COMMON_ROOT}/.archon"
+else
+  ARCHON_DIR=".archon"
+fi
+CFG="${ARCHON_DIR}/config.json"
 if [ ! -f "$CFG" ]; then
   exit 0
 fi

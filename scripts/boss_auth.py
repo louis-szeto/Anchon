@@ -15,7 +15,10 @@ import subprocess
 import sys
 import tempfile
 
-CFG_DIR = pathlib.Path(".archon")
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import archon_paths
+
+CFG_DIR = archon_paths.archon_dir()
 KEY_FILE = CFG_DIR / "boss_owner.pub"
 RECEIPTS_FILE = CFG_DIR / "approvals.json"
 NAMESPACE = "archon-boss-approval"

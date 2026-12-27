@@ -1,6 +1,6 @@
 {
   "name": "archon",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Per-project toggleable autonomous SaaS engineering harness for Claude Code, Codex, and Antigravity. Synthesizes Superpowers, Matt Pocock's skills, Lauren Tan's pstack, Boris Cherny's late-2026 workflow, and frontier 4-layer swarm architecture (Google XLA Swarm / Patrick Toulme HarnessGym & OpenCodeMAX, Cursor Scaling Agents, Anthropic C Compiler & Context Engineering, OpenAI Harness Engineering).",
   "author": {
     "name": "Archon"

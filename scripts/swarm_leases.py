@@ -11,7 +11,10 @@ import json
 import pathlib
 import sys
 
-LEASES_FILE = pathlib.Path(".archon/swarm_leases.json")
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import archon_paths
+
+LEASES_FILE = archon_paths.archon_dir() / "swarm_leases.json"
 DEFAULT_MAX_WRITERS = 3
 HARD_MAX_WRITERS = 16
 

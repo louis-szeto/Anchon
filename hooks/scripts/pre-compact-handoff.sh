@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-CFG=".archon/config.json"
+GIT_COMMON="$(git rev-parse --git-common-dir 2>/dev/null || true)"
+if [ -n "$GIT_COMMON" ]; then
+  COMMON_ROOT="$(cd "$GIT_COMMON/.." && pwd)"
+  ARCHON_DIR="${COMMON_ROOT}/.archon"
+else
+  ARCHON_DIR=".archon"
+fi
+CFG="${ARCHON_DIR}/config.json"
 if [ ! -f "$CFG" ]; then
   exit 0
 fi
@@ -11,7 +18,7 @@ if [ "$ENABLED" != "true" ]; then
   exit 0
 fi
 
-OUT=".archon/handoff-latest.md"
+OUT="${ARCHON_DIR}/handoff-latest.md"
 TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo 'unknown')"
 COMMITS="$(git log -n 5 --oneline 2>/dev/null || echo 'none')"

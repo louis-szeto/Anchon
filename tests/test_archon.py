@@ -61,7 +61,7 @@ class TestRepoIntegrity(unittest.TestCase):
 
         plugin = json.loads((REPO_ROOT / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
         self.assertEqual(plugin["name"], "archon")
-        self.assertEqual(plugin["version"], "1.5.0")
+        self.assertEqual(plugin["version"], "1.6.0")
 
     def test_all_shell_scripts_syntax_and_executable(self):
         scripts = list((REPO_ROOT / "hooks/scripts").glob("*.sh")) + [
@@ -721,6 +721,87 @@ class TestTodoBoardAndManualTrigger(unittest.TestCase):
         self.assertEqual(dn.returncode, 0, dn.stderr)
         ss2 = run_cmd([str(HOOKS_DIR / "session-start.sh")], cwd=self.proj)
         self.assertIn("NO ACTIVE TASK TRIGGERED", ss2.stdout)
+
+
+
+class TestOrcaWorktreeSharedState(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory(dir=REPO_ROOT.parent)
+        self.base = pathlib.Path(self.td.name)
+        self.main_repo = self.base / "main"
+        self.main_repo.mkdir()
+        init_git_repo(self.main_repo)
+        (self.main_repo / "README.md").write_text("# SaaS\n", encoding="utf-8")
+        run_cmd(["git", "add", "README.md"], cwd=self.main_repo)
+        run_cmd(["git", "commit", "-q", "-m", "init"], cwd=self.main_repo)
+        run_cmd([ARCHON_BIN, "on", "--task-trigger", "manual"], cwd=self.main_repo)
+
+        self.wt1 = self.base / "wt-worker-1"
+        self.wt2 = self.base / "wt-worker-2"
+        run_cmd(["git", "worktree", "add", "-q", "-b", "feat/w1", str(self.wt1)], cwd=self.main_repo)
+        run_cmd(["git", "worktree", "add", "-q", "-b", "feat/w2", str(self.wt2)], cwd=self.main_repo)
+
+    def tearDown(self):
+        run_cmd(["git", "worktree", "remove", "--force", str(self.wt1)], cwd=self.main_repo)
+        run_cmd(["git", "worktree", "remove", "--force", str(self.wt2)], cwd=self.main_repo)
+        self.td.cleanup()
+
+    def test_worktrees_share_leases_kill_switch_and_todo_lock(self):
+        # Sync wt1 host adapters
+        sync = run_cmd([ARCHON_BIN, "worktree-sync"], cwd=self.wt1)
+        self.assertEqual(sync.returncode, 0, sync.stderr)
+        self.assertTrue((self.wt1 / ".claude/settings.local.json").exists())
+        self.assertTrue((self.wt1 / ".claude/skills/swarm-execute-review").exists())
+
+        # wt1 claims services/billing -> wt2 MUST be refused on overlapping path
+        c1 = run_cmd([ARCHON_BIN, "lease", "claim", "--worker", "orca-w1", "--paths", "services/billing"], cwd=self.wt1)
+        self.assertEqual(c1.returncode, 0, c1.stderr)
+        c2 = run_cmd([ARCHON_BIN, "lease", "claim", "--worker", "orca-w2", "--paths", "services/billing/stripe.ts"], cwd=self.wt2)
+        self.assertNotEqual(c2.returncode, 0)
+        self.assertIn("overlap", c2.stderr.lower())
+
+        # Main repo triggers T-001 -> wt1 SessionStart sees ACTIVE TASK: T-001
+        run_cmd([ARCHON_BIN, "todo", "add", "Migrate billing webhooks"], cwd=self.main_repo)
+        run_cmd([ARCHON_BIN, "todo", "run", "T-001"], cwd=self.main_repo)
+        ss = run_cmd([str(HOOKS_DIR / "session-start.sh")], cwd=self.wt1)
+        self.assertIn("ACTIVE TASK: T-001", ss.stdout)
+
+        # Main repo engages kill switch -> wt1 PreToolUse blocks benign write immediately
+        run_cmd([ARCHON_BIN, "stop"], cwd=self.main_repo)
+        benign = json.dumps({"tool_name": "Write", "tool_input": {"file_path": "src/a.ts", "content": "export const a=1;"}})
+        blk = run_cmd([str(HOOKS_DIR / "pre-tool-use.sh")], cwd=self.wt1, stdin_text=benign)
+        self.assertEqual(blk.returncode, 2)
+        run_cmd([ARCHON_BIN, "resume"], cwd=self.main_repo)
+        ok = run_cmd([str(HOOKS_DIR / "pre-tool-use.sh")], cwd=self.wt1, stdin_text=benign)
+        self.assertEqual(ok.returncode, 0)
+
+
+class TestModelRouting(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory(dir=REPO_ROOT.parent)
+        self.proj = pathlib.Path(self.td.name)
+        init_git_repo(self.proj)
+        run_cmd([ARCHON_BIN, "on"], cwd=self.proj)
+
+    def tearDown(self):
+        self.td.cleanup()
+
+    def test_cross_model_routing_and_independence_check(self):
+        chk = run_cmd([ARCHON_BIN, "route", "check"], cwd=self.proj)
+        self.assertEqual(chk.returncode, 0, chk.stdout)
+
+        rev = run_cmd([ARCHON_BIN, "route", "for", "adversarial_reviewer"], cwd=self.proj)
+        self.assertEqual(rev.returncode, 0, rev.stderr)
+        self.assertEqual(json.loads(rev.stdout)["effort"], "xhigh")
+
+        # Mutate adversarial_reviewer to same model family as worker_build -> check MUST fail
+        rf = self.proj / ".archon/MODEL_ROUTING.json"
+        data = json.loads(rf.read_text(encoding="utf-8"))
+        data["roles"]["adversarial_reviewer"]["model_family"] = data["roles"]["worker_build"]["model_family"]
+        rf.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        bad = run_cmd([ARCHON_BIN, "route", "check"], cwd=self.proj)
+        self.assertEqual(bad.returncode, 1)
+        self.assertIn("must use a different model family", bad.stdout)
 
 
 if __name__ == "__main__":

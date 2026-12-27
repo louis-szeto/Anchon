@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-CFG=".archon/config.json"
+GIT_COMMON="$(git rev-parse --git-common-dir 2>/dev/null || true)"
+if [ -n "$GIT_COMMON" ]; then
+  COMMON_ROOT="$(cd "$GIT_COMMON/.." && pwd)"
+  ARCHON_DIR="${COMMON_ROOT}/.archon"
+else
+  ARCHON_DIR=".archon"
+fi
+CFG="${ARCHON_DIR}/config.json"
 if [ ! -f "$CFG" ]; then
   exit 0
 fi
@@ -15,11 +22,11 @@ MODE=$(python3 -c "import json; print(json.load(open('$CFG')).get('mode', 'brown
 PCT=$(python3 -c "import json; print(json.load(open('$CFG')).get('autocompact_pct', 40))" 2>/dev/null || echo "40")
 TASK_TRIGGER=$(python3 -c "import json; print(json.load(open('$CFG')).get('task_trigger', 'manual'))" 2>/dev/null || echo "manual")
 ACTIVE_LINE="NO ACTIVE TASK TRIGGERED (task_trigger=${TASK_TRIGGER}). Wait for Boss to run \`archon todo run <ID>\` or \`/archon-task <ID>\` before starting queued TODOs."
-if [ -f ".archon/active_task.json" ]; then
-  ACTIVE_LINE=$(python3 -c "import json; t=json.load(open('.archon/active_task.json')); print(f\"ACTIVE TASK: {t['id']} — {t['title']} (Execute full Archon workflow for THIS task only, then mark done and STOP.)\")" 2>/dev/null || echo "$ACTIVE_LINE")
+if [ -f "${ARCHON_DIR}/active_task.json" ]; then
+  ACTIVE_LINE=$(ARCHON_DIR="$ARCHON_DIR" python3 -c "import json, os; t=json.load(open(os.path.join(os.environ['ARCHON_DIR'], 'active_task.json'))); print(f\"ACTIVE TASK: {t['id']} — {t['title']} (Execute full Archon workflow for THIS task only, then mark done and STOP.)\")" 2>/dev/null || echo "$ACTIVE_LINE")
 fi
 
-if [ -f ".archon/STOP_ALL_WRITES" ]; then
+if [ -f "${ARCHON_DIR}/STOP_ALL_WRITES" ]; then
   echo "[ARCHON] KILL SWITCH ACTIVE (.archon/STOP_ALL_WRITES). All writes are halted. Report status and await Boss instruction."
   exit 0
 fi

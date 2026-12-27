@@ -1,0 +1,50 @@
+{
+  "orchestrator": "orca",
+  "description": "Multi-model tier routing for Archon roles across Orca worktrees. Edit models to match your active subscriptions.",
+  "roles": {
+    "lead_planner": {
+      "host": "claude",
+      "model_family": "anthropic",
+      "model": "claude-opus",
+      "effort": "high",
+      "purpose": "Boss grill, spec writing, recursive sub-planning, and architectural trade-offs"
+    },
+    "worker_build": {
+      "host": "codex",
+      "model_family": "openai",
+      "model": "codex-sol",
+      "effort": "medium",
+      "purpose": "Disjoint vertical-slice TDD implementation inside isolated Orca worktrees"
+    },
+    "cartography_triage": {
+      "host": "claude",
+      "model_family": "anthropic",
+      "model": "claude-haiku",
+      "effort": "low",
+      "purpose": "Read-only codebase cartography, log triage, and dead-code discovery"
+    },
+    "adversarial_reviewer": {
+      "host": "claude",
+      "model_family": "anthropic",
+      "model": "claude-opus",
+      "effort": "xhigh",
+      "must_differ_from": ["worker_build"],
+      "purpose": "Independent cross-model adversarial peer review and red-teaming"
+    },
+    "evidence_judge": {
+      "host": "antigravity",
+      "model_family": "google",
+      "model": "gemini-carbon",
+      "effort": "high",
+      "must_differ_from": ["worker_build"],
+      "purpose": "Tool-less evidence-only outer-loop /goal Judge (never accepts worker self-attestation)"
+    },
+    "lean_verifier": {
+      "host": "claude",
+      "model_family": "anthropic",
+      "model": "claude-opus",
+      "effort": "high",
+      "purpose": "Optional Lean 4 kernel formalization and invariant proofs"
+    }
+  }
+}

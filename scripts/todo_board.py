@@ -14,10 +14,13 @@ import pathlib
 import re
 import sys
 
-CFG_DIR = pathlib.Path(".archon")
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import archon_paths
+
+CFG_DIR = archon_paths.archon_dir()
 BOARD_FILE = CFG_DIR / "todo_board.json"
 ACTIVE_FILE = CFG_DIR / "active_task.json"
-BOARD_MD = pathlib.Path("TODO_BOARD.md")
+BOARD_MD = archon_paths.common_repo_root() / "TODO_BOARD.md"
 
 
 def utc_now() -> str:

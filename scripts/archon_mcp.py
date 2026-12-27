@@ -10,6 +10,9 @@ import pathlib
 import subprocess
 import sys
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import archon_paths
+
 PLUGIN_DIR = pathlib.Path(__file__).resolve().parent.parent
 
 TOOLS = [
@@ -38,11 +41,13 @@ TOOLS = [
 
 def call_tool(name: str, root: pathlib.Path) -> dict:
     if name == "archon_status":
-        cfg = root / ".archon/config.json"
+        adir = archon_paths.archon_dir(root)
+        cfg = adir / "config.json"
         return {
             "configured": cfg.exists(),
+            "archon_dir": str(adir),
             "config": json.loads(cfg.read_text(encoding="utf-8")) if cfg.exists() else None,
-            "kill_switch_active": (root / ".archon/STOP_ALL_WRITES").exists(),
+            "kill_switch_active": (adir / "STOP_ALL_WRITES").exists(),
         }
     if name == "archon_score":
         res = subprocess.run(
@@ -53,7 +58,7 @@ def call_tool(name: str, root: pathlib.Path) -> dict:
         )
         return json.loads(res.stdout) if res.returncode == 0 else {"error": res.stderr}
     if name == "archon_leases":
-        lf = root / ".archon/swarm_leases.json"
+        lf = archon_paths.archon_dir(root) / "swarm_leases.json"
         return json.loads(lf.read_text(encoding="utf-8")) if lf.exists() else {"leases": []}
     if name == "archon_map_summary":
         mf = root / "docs/context/DEPENDENCY_GRAPH.json"
