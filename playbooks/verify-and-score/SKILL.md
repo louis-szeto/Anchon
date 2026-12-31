@@ -9,7 +9,7 @@ description: Enforces Lauren Tan's Inverted Trust Pyramid (~70% verification eff
 1. **Lean 4 Verified Kernel & Safe APIs**: Isolate catastrophic invariants (multi-tenant isolation, RBAC/Cedar, billing/ledger state machines, crypto protocols) in `kernel-lean/` (or Rust + Aeneas/Hax). Require `lake build` with **zero `sorry`**. Ban footgun APIs in app code.
 2. **Deterministic Lints, Types & Hooks**: Run `no_comments_check.py`, Biome/Ruff, strict typecheck, Semgrep, CodeQL, OSV-Scanner, Gitleaks, Checkov, Trivy. Pair Claude Code **Auto Mode** (classifier catches ~89% of dangerous tool calls and removes approval fatigue) with Archon's **hard-deny `PreToolUse` hook** for prod DBs, secrets, IAM, and governance files (closing Auto Mode's ~7–11% residual leakage).
 3. **End-to-End Verify & Tiered `/code-review`**:
-   - Run the subsystem `verify` skill (`skills/verify/SKILL.md`) to prove real-surface behavior.
+   - Run the subsystem `verify` skill (`playbooks/verify/SKILL.md`) to prove real-surface behavior.
    - Run `/simplify` for automated code-smell cleanup (separate from bug hunting).
    - Run `/code-review` governed by `REVIEW.md` at the risk-appropriate effort tier:
      - **`low`** (~30s, 1 agent): Trivial 1-line fixes or doc edits.

@@ -10,6 +10,7 @@ Run via:
 import json
 import os
 import pathlib
+import re
 import py_compile
 import subprocess
 import tempfile
@@ -61,7 +62,7 @@ class TestRepoIntegrity(unittest.TestCase):
 
         plugin = json.loads((REPO_ROOT / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
         self.assertEqual(plugin["name"], "archon")
-        self.assertEqual(plugin["version"], "1.6.0")
+        self.assertEqual(plugin["version"], "1.8.0")
 
     def test_all_shell_scripts_syntax_and_executable(self):
         scripts = list((REPO_ROOT / "hooks/scripts").glob("*.sh")) + [
@@ -79,9 +80,22 @@ class TestRepoIntegrity(unittest.TestCase):
             with self.subTest(script=pp.name):
                 py_compile.compile(str(pp), doraise=True)
 
+
+    def test_no_dangling_skill_references(self):
+        pat = re.compile(r"(?<!\.claude/)(?<!\.codex/)(?<!\.agents/)(skills/[a-z0-9-]+/SKILL\.md|playbooks/[a-z0-9-]+/SKILL\.md)")
+        missing = []
+        for subdir in ("skills", "playbooks", "commands", "hooks", "templates"):
+            for p in sorted((REPO_ROOT / subdir).rglob("*")):
+                if not p.is_file() or p.suffix not in (".md", ".sh", ".py"):
+                    continue
+                for m in pat.findall(p.read_text(encoding="utf-8", errors="ignore")):
+                    if not (REPO_ROOT / m).exists():
+                        missing.append((str(p.relative_to(REPO_ROOT)), m))
+        self.assertEqual(missing, [], f"Dangling skill/playbook references: {missing}")
+
     def test_all_skills_and_commands_have_valid_frontmatter(self):
         skills = sorted(REPO_ROOT.glob("skills/*/SKILL.md"))
-        self.assertEqual(len(skills), 13)
+        self.assertEqual(len(skills), 6)
         for sp in skills:
             txt = sp.read_text(encoding="utf-8")
             self.assertTrue(txt.startswith("---\n"), f"Missing frontmatter in {sp}")
@@ -145,7 +159,7 @@ class TestToggleLifecycle(unittest.TestCase):
 
         for harness_dir in (".claude/skills", ".codex/skills", ".agents/skills"):
             linked = sorted((self.proj / harness_dir).iterdir())
-            self.assertEqual(len(linked), 13, f"Expected 13 skills in {harness_dir}")
+            self.assertEqual(len(linked), 6, f"Expected 6 lean core skills in {harness_dir}")
 
         linked_cmds = sorted((self.proj / ".claude/commands").glob("*.md"))
         self.assertGreaterEqual(len(linked_cmds), 7)
@@ -751,7 +765,7 @@ class TestOrcaWorktreeSharedState(unittest.TestCase):
         sync = run_cmd([ARCHON_BIN, "worktree-sync"], cwd=self.wt1)
         self.assertEqual(sync.returncode, 0, sync.stderr)
         self.assertTrue((self.wt1 / ".claude/settings.local.json").exists())
-        self.assertTrue((self.wt1 / ".claude/skills/swarm-execute-review").exists())
+        self.assertTrue((self.wt1 / ".claude/skills/swarm-orchestrator").exists())
 
         # wt1 claims services/billing -> wt2 MUST be refused on overlapping path
         c1 = run_cmd([ARCHON_BIN, "lease", "claim", "--worker", "orca-w1", "--paths", "services/billing"], cwd=self.wt1)
@@ -802,6 +816,80 @@ class TestModelRouting(unittest.TestCase):
         bad = run_cmd([ARCHON_BIN, "route", "check"], cwd=self.proj)
         self.assertEqual(bad.returncode, 1)
         self.assertIn("must use a different model family", bad.stdout)
+
+
+
+class TestPromptAuditAndPyramidV2(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory(dir=REPO_ROOT.parent)
+        self.proj = pathlib.Path(self.td.name)
+        init_git_repo(self.proj)
+        run_cmd([ARCHON_BIN, "on"], cwd=self.proj)
+
+    def tearDown(self):
+        self.td.cleanup()
+
+    def test_archon_repo_passes_own_prompt_audit(self):
+        res = run_cmd([ARCHON_BIN, "prompt-audit", "--root", str(REPO_ROOT)], cwd=REPO_ROOT)
+        self.assertEqual(res.returncode, 0, res.stdout)
+        data = json.loads(res.stdout)
+        self.assertEqual(data["skill_count"], 6)
+        self.assertTrue(data["pass"])
+
+    def test_prompt_audit_flags_platitudes_and_seeds_goals_and_feature_map(self):
+        self.assertTrue((self.proj / "docs/GOALS.md").exists())
+        self.assertTrue((self.proj / "docs/verification/FEATURE_MAP.md").exists())
+        self.assertTrue((self.proj / ".claude/commands/in-your-own-words.md").exists())
+        self.assertTrue((self.proj / ".claude/commands/no-prose.md").exists())
+        self.assertTrue((self.proj / ".claude/commands/create-verification-skill.md").exists())
+        self.assertTrue((self.proj / ".claude/commands/maintain-verification-skill.md").exists())
+        self.assertTrue((self.proj / ".claude/commands/archon-cleanup.md").exists())
+
+        task_cmd = (self.proj / ".claude/commands/archon-task.md").read_text(encoding="utf-8")
+        self.assertIn("/in-your-own-words", task_cmd)
+        self.assertIn("--quick", task_cmd)
+
+        (self.proj / "AGENTS.md").write_text("# Rules\nAlways write clean code and follow best practices.\n", encoding="utf-8")
+        bad = run_cmd([ARCHON_BIN, "prompt-audit"], cwd=self.proj)
+        self.assertEqual(bad.returncode, 1)
+        bdata = json.loads(bad.stdout)
+        self.assertGreaterEqual(bdata["platitude_hits"], 2)
+
+
+
+
+class TestUpdateSourcesAndUpgradeClean(unittest.TestCase):
+    def test_update_sources_registry_valid(self):
+        reg_path = REPO_ROOT / "templates/UPDATE_SOURCES.json"
+        self.assertTrue(reg_path.exists())
+        data = json.loads(reg_path.read_text(encoding="utf-8"))
+        self.assertEqual(data["schema_version"], 1)
+        repo_names = [r["name"] for r in data.get("repos", [])]
+        for expected in ("mattpocock/skills", "cursor/plugins/tree/main/pstack", "obra/superpowers"):
+            self.assertIn(expected, repo_names)
+        self.assertTrue(data.get("discover_new_sources", {}).get("required"))
+        self.assertGreaterEqual(len(data["discover_new_sources"].get("queries", [])), 3)
+
+    def test_install_sh_cleans_stale_skills_on_upgrade(self):
+        with tempfile.TemporaryDirectory(dir=REPO_ROOT.parent) as td:
+            fake_home = pathlib.Path(td)
+            archon_home = fake_home / ".archon"
+            stale_skill = archon_home / "skills/old-removed-skill"
+            stale_skill.mkdir(parents=True)
+            (stale_skill / "SKILL.md").write_text("---\nname: old\n---\n", encoding="utf-8")
+            stale_cmd = archon_home / "commands/old-cmd.md"
+            stale_cmd.parent.mkdir(parents=True)
+            stale_cmd.write_text("# old\n", encoding="utf-8")
+
+            env = os.environ.copy()
+            env["HOME"] = str(fake_home)
+            env["ARCHON_HOME"] = str(archon_home)
+            res = subprocess.run(["bash", str(REPO_ROOT / "install.sh")], cwd=REPO_ROOT, env=env, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertFalse(stale_skill.exists())
+            self.assertFalse(stale_cmd.exists())
+            skill_dirs = [p for p in (archon_home / "skills").iterdir() if p.is_dir()]
+            self.assertEqual(len(skill_dirs), 6)
 
 
 if __name__ == "__main__":

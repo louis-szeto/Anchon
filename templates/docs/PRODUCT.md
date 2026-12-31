@@ -1,12 +1,11 @@
-# Product Principles (PRODUCT.md)
+# Design Principles (Falsifiable Tie-Breakers)
 
-Keep this file concise so agents make product-aligned judgment calls without guessing.
+Avoid platitudes (e.g., "write clean code" or "value quality"). Every principle must tell agents how to resolve a real conflict:
 
-## Core Product Goal & Target User
-- **Goal**: [What core problem this SaaS solves and for whom]
-- **North-Star Metric**: [e.g., activation rate, p95 workflow completion time, retention]
+> **When A and B conflict, choose A because [concrete lesson or risk].**
 
-## Non-Negotiable Product Trade-Offs (Rules of Thumb)
-1. **Simplicity over feature bloat**: Never add unrequested configuration toggles or out-of-scope flows.
-2. **Speed & reliability**: Target < 500ms p95 interactive response on core user actions.
-3. **Boss Escalation**: Any pricing, billing UX, data-retention, or public-facing copy change must be approved by the Boss.
+## Core Product Tie-Breakers
+- **When delivery speed and tenant data isolation conflict, choose tenant data isolation** because one cross-tenant leak destroys customer trust permanently.
+- **When adding a new abstraction and keeping a simple narrow change conflict, choose the simple narrow change** unless the pattern is already verified in 3+ places.
+- **When guessing an ambiguous requirement and pausing to ask the Boss conflict, choose pausing to ask the Boss (1 question + recommended option)** because building the wrong feature wastes full verification cycles.
+- **When adding prose to `AGENTS.md` and writing a deterministic lint/type/script check conflict, choose the deterministic check** because prose burns context tokens on every turn and is unenforceable.

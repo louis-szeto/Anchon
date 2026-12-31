@@ -11,6 +11,8 @@ SCRIPT_PATH="${BASH_SOURCE[0]:-}"
 if [ -n "$SCRIPT_PATH" ] && [ -f "$SCRIPT_PATH" ]; then
   SRC_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
   if [ "$SRC_DIR" != "$ARCHON_HOME" ]; then
+    # Clear replaced skill/command/playbook trees so upgrades (e.g. 13 -> 6 skills) never leave stale files.
+    rm -rf "$ARCHON_HOME/skills" "$ARCHON_HOME/commands" "$ARCHON_HOME/playbooks"
     cp -R "$SRC_DIR"/. "$ARCHON_HOME"/
   fi
 elif [ -n "$ARCHON_REPO" ]; then

@@ -31,8 +31,8 @@ Even with 1M-token windows, output quality degrades as context grows ("context r
 ## Layer 2: Cross-Session Memory (`docs/memory/` + Sleep Consolidation)
 - Maintain `docs/memory/MEMORY.md` as a pure **index**; store **one verified fact or convention per file** under `docs/memory/<slug>.md`.
 - Update or delete stale files immediately; `PreToolUse` blocks any secret/credential writes.
-- Run **Sleep Consolidation** (Routine #8 in `skills/weekly-routines/SKILL.md`) periodically to prune stale facts, merge duplicates, and promote recurring workflows into reusable skills.
+- Run **Sleep Consolidation** (Routine #8 in `playbooks/weekly-routines/SKILL.md`) periodically to prune stale facts, merge duplicates, and promote recurring workflows into reusable skills.
 
 ## Layer 3: Cross-Run Memory (HarnessGym Tool Registry)
 - Never rebuild throwaway debugging/eval scripts from scratch across runs.
-- Invoke `skills/harness-gym/SKILL.md` to promote high-leverage one-off scripts into tested, qualified tools in `.archon/tools/`.
+- Invoke `playbooks/harness-gym/SKILL.md` to promote high-leverage one-off scripts into tested, qualified tools in `.archon/tools/`.

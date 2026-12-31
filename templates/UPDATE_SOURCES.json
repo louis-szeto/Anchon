@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-31",
+  "description": "Seed registry of frontier harness repos, practitioners, and talk hubs for /update-harness. Treat this list as a living starting point: always run discover_new_sources during every update run so outdated entries are retired and new popular sources are added.",
+  "repos": [
+    {
+      "name": "mattpocock/skills",
+      "url": "https://github.com/mattpocock/skills",
+      "focus": "ask-matt router, grill-with-docs (GLOSSARY + ADRs), to-spec, to-tickets blocking-edge DAG, implement-spec ready-frontier concurrency, wayfinder decision maps, improve-codebase-architecture deepening scan, session-end retro"
+    },
+    {
+      "name": "cursor/plugins/tree/main/pstack",
+      "url": "https://github.com/cursor/plugins/tree/main/pstack",
+      "focus": "Lauren Tan's Pyramid v2 lean decision skills (Principles, Goals, Shift-Left Acceptance), /setup-pstack stale-default model migration preserving user overrides, inherit-parent/auto subagent sentinels, /unslop, /benchmark-checklist, /correct, /in-your-own-words, /no-prose"
+    },
+    {
+      "name": "obra/superpowers",
+      "url": "https://github.com/obra/superpowers",
+      "focus": "Worktree isolation, strict TDD, brainstorming rebuild design, and task-scoped review dispatch"
+    }
+  ],
+  "practitioners_and_channels": [
+    {
+      "name": "Matt Pocock (YouTube)",
+      "url": "https://www.youtube.com/live/U1IVZy9FhVQ?pp=YAHIAQG6BQQSAmVuogYVAQMpuotnerkW81AUK6vkW8K6Ii8c",
+      "focus": "Long-running coding agents, ticket DAGs, and agent-environment retros"
+    },
+    {
+      "name": "Lauren Tan (interviews & talks)",
+      "url": "https://www.youtube.com/watch?v=O_zcc6Xl12g",
+      "focus": "All Code Is Slop, Software Factories / Pyramid v2, shrinking skill count to lean decision cores, shift-left empirical acceptance"
+    },
+    {
+      "name": "Dex Horthy (HumanLayer / Factory)",
+      "url": "https://ai.engineer/speakers/dex-horthy",
+      "focus": "12-Factor Agents: tool calls as proposals + deterministic dispatcher, pause/resume owned state, forward vs. back pressure, isolated research contexts (not fictional personas), explicit plan review with concrete schema/types/signatures"
+    }
+  ],
+  "hubs_and_mcps": [
+    {
+      "name": "AI Engineer Top Talks",
+      "url": "https://ai.engineer/#top-talks",
+      "focus": "Flagship Code Summit & World's Fair talks, transcripts, and AI Engineer Data/MCP/Skills for agent-native search"
+    }
+  ],
+  "discover_new_sources": {
+    "required": true,
+    "queries": [
+      "best coding agent harness skills repo github",
+      "Claude Code Codex Antigravity workflow best practices",
+      "AI Engineer summit talks context engineering agents",
+      "latest coding model benchmarks planning vs implementation"
+    ],
+    "promotion_rule": "Add newly discovered repos/talks with concrete, reproducible practices to this file during the update PR; retire sources that are archived, inactive >6 months, or superseded."
+  }
+}
