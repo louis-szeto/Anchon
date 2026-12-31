@@ -1,0 +1,27 @@
+{
+  "name": "archon",
+  "version": "1.8.0",
+  "description": "Per-project opt-in, zero-UI autonomous SaaS engineering harness for Claude Code, Codex, Antigravity, and Orca. Lean 6-skill Pyramid v2 core + self-updating frontier source registry synthesizing Superpowers, Matt Pocock, Lauren Tan's pstack, Boris Cherny, Dex Horthy (12-Factor Agents), and SaaS Steward hardening.",
+  "author": {
+    "name": "Archon"
+  },
+  "license": "MIT",
+  "keywords": [
+    "claude-code",
+    "codex",
+    "antigravity",
+    "orca",
+    "agent-skills",
+    "tdd",
+    "worktrees",
+    "verification",
+    "devsecops",
+    "lean4",
+    "swarm",
+    "12-factor-agents",
+    "cartography",
+    "auto-mode",
+    "routines",
+    "code-review"
+  ]
+}
